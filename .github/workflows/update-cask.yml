@@ -1,0 +1,75 @@
+name: Update Cask
+
+on:
+  repository_dispatch:
+    types: [release-published]
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Fetch latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release=$(gh api repos/tvcsantos/retrosync/releases/latest)
+          version=$(echo "$release" | jq -r '.tag_name' | sed 's/^v//')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          arm64_url=$(echo "$release" | jq -r '.assets[] | select(.name | endswith("-arm64.dmg")) | .browser_download_url')
+          x64_url=$(echo "$release" | jq -r '.assets[] | select(.name | endswith("-x64.dmg")) | .browser_download_url')
+          echo "arm64_url=$arm64_url" >> "$GITHUB_OUTPUT"
+          echo "x64_url=$x64_url" >> "$GITHUB_OUTPUT"
+
+      - name: Download DMGs and compute SHA256
+        id: sha
+        run: |
+          curl -sL -o /tmp/arm64.dmg "${{ steps.release.outputs.arm64_url }}"
+          curl -sL -o /tmp/x64.dmg "${{ steps.release.outputs.x64_url }}"
+
+          arm64_sha=$(sha256sum /tmp/arm64.dmg | awk '{print $1}')
+          x64_sha=$(sha256sum /tmp/x64.dmg | awk '{print $1}')
+          echo "arm64_sha=$arm64_sha" >> "$GITHUB_OUTPUT"
+          echo "x64_sha=$x64_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check for changes
+        id: check
+        run: |
+          current_version=$(grep -m1 'version "' Casks/retrosync.rb | sed 's/.*version "//;s/"//')
+          if [ "$current_version" = "${{ steps.release.outputs.version }}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Cask already at version $current_version, skipping."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "Updating from $current_version to ${{ steps.release.outputs.version }}"
+          fi
+
+      - name: Update Cask
+        if: steps.check.outputs.skip == 'false'
+        run: |
+          VERSION="${{ steps.release.outputs.version }}"
+          ARM64_SHA="${{ steps.sha.outputs.arm64_sha }}"
+          X64_SHA="${{ steps.sha.outputs.x64_sha }}"
+
+          sed -i "s/version \".*\"/version \"$VERSION\"/" Casks/retrosync.rb
+
+          # Update arm64 sha (first sha256 in the file)
+          sed -i "0,/sha256 \"[a-f0-9]\{64\}\"/s/sha256 \"[a-f0-9]\{64\}\"/sha256 \"$ARM64_SHA\"/" Casks/retrosync.rb
+
+          # Update x64 sha (second sha256 in the file)
+          sed -i "0,/sha256 \"$ARM64_SHA\"/! s/sha256 \"[a-f0-9]\{64\}\"/sha256 \"$X64_SHA\"/" Casks/retrosync.rb
+
+      - name: Commit and push
+        if: steps.check.outputs.skip == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/retrosync.rb
+          git commit -m "Update retrosync to ${{ steps.release.outputs.version }}"
+          git push
