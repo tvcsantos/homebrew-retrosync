@@ -25,6 +25,11 @@ cask "retrosync" do
 
   app "RetroSync.app"
 
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-cr", "#{appdir}/RetroSync.app"]
+  end
+
   zap trash: [
     "~/Library/Application Support/retrosync",
     "~/Library/Caches/com.electron.app",
